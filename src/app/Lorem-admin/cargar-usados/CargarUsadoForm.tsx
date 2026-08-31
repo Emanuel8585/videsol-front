@@ -81,10 +81,12 @@ const PRESETS: Record<CaracTab, string[]> = {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface ImagenLocal {
+  id:          number
   file?:       File
   previewUrl:  string
   uploadedUrl: string | null
   esPrincipal: boolean
+  error?:      boolean
 }
 
 interface FormState {
@@ -104,6 +106,20 @@ interface FormState {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+// Sube los archivos de a poco (en vez de mandarlos todos en un único POST gigante,
+// que con muchas fotos tarda demasiado o supera el límite de tamaño del backend/proxy)
+// con un tope de subidas simultáneas para no saturar la conexión.
+async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
+  let cursor = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++]
+      await worker(item)
+    }
+  })
+  await Promise.all(runners)
+}
 
 function Toggle({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -228,6 +244,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const nextImgId    = useRef(0)
 
   const set = (key: keyof FormState, value: string | boolean) =>
     setForm((f) => ({ ...f, [key]: value }))
@@ -256,6 +273,30 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
   const customItems = carac[caracTab].filter((i) => !presetSet.has(i))
 
   // ── Image upload ──────────────────────────────────────────────────────────
+  // Cada foto se sube en su propia request (en vez de mandar todas juntas en un
+  // único POST) con un máximo de subidas simultáneas. Así una foto pesada o que
+  // falla no bloquea ni tira abajo el resto, y el usuario puede reintentar solo
+  // la que falló en lugar de tener que volver a cargar todo el lote.
+  const MAX_CONCURRENT_UPLOADS = 3
+
+  const uploadImagen = async (item: ImagenLocal) => {
+    if (!item.file) return
+    setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error: false } : img)))
+    try {
+      const fd = new FormData()
+      fd.append('files', item.file)
+      const res = await adminFetch('/admin/imagenes/upload?carpeta=usados', {
+        method: 'POST',
+        body:   fd,
+      })
+      if (!res.ok) throw new Error()
+      const { urls }: { urls: string[] } = await res.json()
+      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, uploadedUrl: urls[0] } : img)))
+    } catch {
+      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error: true } : img)))
+      throw new Error()
+    }
+  }
 
   const handleImagenesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
@@ -266,40 +307,46 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
     }
 
     const placeholders: ImagenLocal[] = files.map((f, i) => ({
+      id:          nextImgId.current++,
       file:        f,
       previewUrl:  URL.createObjectURL(f),
       uploadedUrl: null,
       esPrincipal: imagenes.length === 0 && i === 0,
+      error:       false,
     }))
 
     setImagenes((prev) => [...prev, ...placeholders])
+    if (fileInputRef.current) fileInputRef.current.value = ''
+
     setUploading(true)
-
+    setSubmitError(null)
+    let hadError = false
     try {
-      const fd = new FormData()
-      files.forEach((f) => fd.append('files', f))
-      const res = await adminFetch('/admin/imagenes/upload?carpeta=usados', {
-        method: 'POST',
-        body:   fd,
-      })
-      if (!res.ok) throw new Error()
-      const { urls }: { urls: string[] } = await res.json()
-
-      setImagenes((prev) => {
-        const updated = [...prev]
-        let urlIdx = 0
-        for (let i = 0; i < updated.length; i++) {
-          if (updated[i].uploadedUrl === null && updated[i].file) {
-            updated[i] = { ...updated[i], uploadedUrl: urls[urlIdx++] }
-          }
+      await runWithConcurrency(placeholders, MAX_CONCURRENT_UPLOADS, async (item) => {
+        try {
+          await uploadImagen(item)
+        } catch {
+          hadError = true
         }
-        return updated
       })
-    } catch {
-      setSubmitError('No se pudieron subir algunas imágenes.')
+      if (hadError) {
+        setSubmitError('Algunas imágenes no se pudieron subir. Podés reintentarlas desde su miniatura.')
+      }
     } finally {
       setUploading(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const retryImagen = async (id: number) => {
+    const item = imagenes.find((img) => img.id === id)
+    if (!item) return
+    setUploading(true)
+    try {
+      await uploadImagen(item)
+    } catch {
+      // el estado de error ya quedó marcado en uploadImagen
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -321,7 +368,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
 
     if (uploading) { setSubmitError('Esperá a que terminen de subirse las imágenes.'); return }
     if (imagenes.some((i) => i.uploadedUrl === null)) {
-      setSubmitError('Algunas imágenes no terminaron de subirse.')
+      setSubmitError('Algunas imágenes no se subieron. Reintentalas o quitalas antes de publicar.')
       return
     }
 
@@ -704,7 +751,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 mt-1">
                 {imagenes.map((img, idx) => (
                   <div
-                    key={idx}
+                    key={img.id}
                     onClick={() => setPrincipal(idx)}
                     className={`relative rounded-xl overflow-hidden cursor-pointer border-2 transition-all ${
                       img.esPrincipal ? 'border-violet-500 shadow-md' : 'border-transparent hover:border-slate-300'
@@ -713,12 +760,25 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
                   >
                     <Image src={img.previewUrl} alt={`foto ${idx + 1}`} fill className="object-cover" sizes="25vw" />
 
-                    {img.uploadedUrl === null && (
+                    {img.uploadedUrl === null && !img.error && (
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <svg className="w-5 h-5 text-white animate-spin" viewBox="0 0 24 24" fill="none">
                           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
                         </svg>
+                      </div>
+                    )}
+
+                    {img.error && (
+                      <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-1.5">
+                        <span className="text-[10px] text-white font-semibold">Error al subir</span>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); retryImagen(img.id) }}
+                          className="text-[10px] font-bold text-white bg-red-600 hover:bg-red-700 px-2 py-1 rounded-md transition-colors"
+                        >
+                          Reintentar
+                        </button>
                       </div>
                     )}
 

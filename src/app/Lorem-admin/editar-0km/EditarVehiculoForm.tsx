@@ -44,7 +44,7 @@ interface Props {
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
 
-const MAX_IMAGES    = 7
+const MAX_IMAGES    = 20
 
 const TIPOS         = ['Auto', 'SUV', 'Pick-Up', 'Hatchback', 'Sedán', 'Furgón', 'Crossover', 'Utilitario', 'Clásico']
 const COMBUSTIBLES  = ['Nafta', 'Diesel', 'Híbrido', 'Eléctrico']

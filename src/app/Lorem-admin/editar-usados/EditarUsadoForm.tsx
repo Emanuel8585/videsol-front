@@ -319,8 +319,8 @@ export default function EditarUsadoForm({ vehicle }: Props) {
   const handleImagenesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     if (!files.length) return
-    if (imagenes.length + files.length > 10) {
-      alert('Máximo 10 fotos por vehículo.')
+    if (imagenes.length + files.length > 20) {
+      alert('Máximo 20 fotos por vehículo.')
       return
     }
 
@@ -790,7 +790,7 @@ export default function EditarUsadoForm({ vehicle }: Props) {
                 ))}
 
                 {/* Add more slot */}
-                {imagenes.length < 10 && (
+                {imagenes.length < 20 && (
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
