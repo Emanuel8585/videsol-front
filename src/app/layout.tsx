@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Outfit, Bebas_Neue, Oswald } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
 const outfit = Outfit({
@@ -76,8 +77,15 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="es" className={`${outfit.variable} ${bebasNeue.variable} ${oswald.variable}`} suppressHydrationWarning>
-      <body className="overflow-x-hidden">{children}</body>
+    <html
+      lang="es"
+      className={`${outfit.variable} ${bebasNeue.variable} ${oswald.variable}`}
+      suppressHydrationWarning
+    >
+      <body className="overflow-x-hidden">
+        {children}
+        <Analytics />
+      </body>
     </html>
   );
 }
