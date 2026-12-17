@@ -15,6 +15,7 @@ const TIPOS         = ['Sedán', 'Hatchback', 'SUV', 'Pickup', 'Coupé', 'Conver
 const PUERTAS_OPT   = [2, 3, 4, 5]
 
 import { adminFetch } from '@/lib/adminFetch'
+import { subirFotoUsado, procesarFotos } from '@/lib/fotosUsados'
 
 // ─── Características ──────────────────────────────────────────────────────────
 
@@ -126,6 +127,8 @@ function parseUnit(val: string | null | undefined, unit: string): string {
 
 // Represents any image shown in the editor (existing or newly uploaded)
 interface ImagenEdit {
+  file?:       File
+  error?:      string
   id?:         number        // only existing images have an id
   url:         string        // S3 url (existing) or preview ObjectURL (new, pending)
   uploadedUrl: string | null // null = upload in progress; filled once done
@@ -302,6 +305,7 @@ export default function EditarUsadoForm({ vehicle }: Props) {
 
   const removeImagen = (idx: number) => {
     const img = imagenes[idx]
+    if (img.isNew) URL.revokeObjectURL(img.url)
     // Queue S3 deletion for existing (already-uploaded) images
     if (!img.isNew && img.uploadedUrl) {
       setRemovedUrls((prev) => [...prev, img.uploadedUrl!])
@@ -316,6 +320,27 @@ export default function EditarUsadoForm({ vehicle }: Props) {
 
   // ── Image: upload new ─────────────────────────────────────────────────────
 
+  const subirFotos = async (items: ImagenEdit[]) => {
+    setUploading(true)
+    setSubmitError(null)
+    try {
+      await procesarFotos(items, async ({ url, file }) => {
+        if (!file) return
+        const actualizar = (cambios: Partial<ImagenEdit>) =>
+          setImagenes((prev) => prev.map((img) => img.url === url ? { ...img, ...cambios } : img))
+        actualizar({ error: undefined })
+        try {
+          const uploadedUrl = await subirFotoUsado(file)
+          actualizar({ uploadedUrl, file: undefined })
+        } catch (err) {
+          actualizar({ error: err instanceof RangeError ? 'Supera los 5 MB' : 'Error al subir' })
+        }
+      })
+    } finally {
+      setUploading(false)
+    }
+  }
+
   const handleImagenesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     if (!files.length) return
@@ -325,40 +350,15 @@ export default function EditarUsadoForm({ vehicle }: Props) {
     }
 
     const placeholders: ImagenEdit[] = files.map((f, i) => ({
+      file:        f,
       url:         URL.createObjectURL(f),
       uploadedUrl: null,
       esPrincipal: imagenes.length === 0 && i === 0,
       isNew:       true,
     }))
     setImagenes((prev) => [...prev, ...placeholders])
-    setUploading(true)
-
-    try {
-      const fd = new FormData()
-      files.forEach((f) => fd.append('files', f))
-      const res = await adminFetch('/admin/imagenes/upload?carpeta=usados', {
-        method: 'POST',
-        body:   fd,
-      })
-      if (!res.ok) throw new Error()
-      const { urls }: { urls: string[] } = await res.json()
-
-      setImagenes((prev) => {
-        const updated = [...prev]
-        let urlIdx = 0
-        for (let i = 0; i < updated.length; i++) {
-          if (updated[i].uploadedUrl === null && updated[i].isNew) {
-            updated[i] = { ...updated[i], uploadedUrl: urls[urlIdx++] }
-          }
-        }
-        return updated
-      })
-    } catch {
-      setSubmitError('No se pudieron subir algunas imágenes.')
-    } finally {
-      setUploading(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-    }
+    e.target.value = ''
+    await subirFotos(placeholders)
   }
 
   // ── Submit ────────────────────────────────────────────────────────────────
@@ -369,7 +369,7 @@ export default function EditarUsadoForm({ vehicle }: Props) {
 
     if (uploading) { setSubmitError('Esperá a que terminen de subirse las imágenes.'); return }
     if (imagenes.some((img) => img.uploadedUrl === null)) {
-      setSubmitError('Algunas imágenes no terminaron de subirse.')
+      setSubmitError('Reintentá o quitá las fotos con error antes de guardar.')
       return
     }
 
@@ -738,6 +738,8 @@ export default function EditarUsadoForm({ vehicle }: Props) {
               Las imágenes eliminadas se borrarán de S3 al guardar.
             </p>
 
+            {uploading && <p role="status" className="text-xs text-slate-500">Optimizando y subiendo imágenes…</p>}
+
             {/* Grid */}
             {imagenes.length > 0 && (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
@@ -760,7 +762,17 @@ export default function EditarUsadoForm({ vehicle }: Props) {
                     />
 
                     {/* Upload pending overlay */}
-                    {img.uploadedUrl === null && (
+                    {img.error && (
+                      <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-1 text-white text-[11px]">
+                        <span>{img.error}</span>
+                        <button type="button" disabled={uploading}
+                          onClick={(e) => { e.stopPropagation(); void subirFotos([img]) }}
+                          className="rounded bg-red-600 px-2 py-1 disabled:opacity-50">
+                          Reintentar
+                        </button>
+                      </div>
+                    )}
+                    {img.uploadedUrl === null && !img.error && (
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <svg className="w-5 h-5 text-white animate-spin" viewBox="0 0 24 24" fill="none">
                           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />

@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react'
 import Image from 'next/image'
+import { subirFotoUsado, procesarFotos } from '@/lib/fotosUsados'
 import ToastListo from '../0km/ToastListo'
 import type { StockItem } from './page'
 
@@ -86,7 +87,7 @@ interface ImagenLocal {
   previewUrl:  string
   uploadedUrl: string | null
   esPrincipal: boolean
-  error?:      boolean
+  error?:      string
 }
 
 interface FormState {
@@ -106,20 +107,6 @@ interface FormState {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-// Sube los archivos de a poco (en vez de mandarlos todos en un único POST gigante,
-// que con muchas fotos tarda demasiado o supera el límite de tamaño del backend/proxy)
-// con un tope de subidas simultáneas para no saturar la conexión.
-async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
-  let cursor = 0
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const item = items[cursor++]
-      await worker(item)
-    }
-  })
-  await Promise.all(runners)
-}
 
 function Toggle({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -277,24 +264,17 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
   // único POST) con un máximo de subidas simultáneas. Así una foto pesada o que
   // falla no bloquea ni tira abajo el resto, y el usuario puede reintentar solo
   // la que falló en lugar de tener que volver a cargar todo el lote.
-  const MAX_CONCURRENT_UPLOADS = 3
 
   const uploadImagen = async (item: ImagenLocal) => {
     if (!item.file) return
-    setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error: false } : img)))
+    setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error: undefined } : img)))
     try {
-      const fd = new FormData()
-      fd.append('files', item.file)
-      const res = await adminFetch('/admin/imagenes/upload?carpeta=usados', {
-        method: 'POST',
-        body:   fd,
-      })
-      if (!res.ok) throw new Error()
-      const { urls }: { urls: string[] } = await res.json()
-      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, uploadedUrl: urls[0] } : img)))
-    } catch {
-      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error: true } : img)))
-      throw new Error()
+      const uploadedUrl = await subirFotoUsado(item.file)
+      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, uploadedUrl } : img)))
+    } catch (err) {
+      const error = err instanceof RangeError ? 'Supera los 5 MB' : 'Error al subir'
+      setImagenes((prev) => prev.map((img) => (img.id === item.id ? { ...img, error } : img)))
+      throw err
     }
   }
 
@@ -312,7 +292,6 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
       previewUrl:  URL.createObjectURL(f),
       uploadedUrl: null,
       esPrincipal: imagenes.length === 0 && i === 0,
-      error:       false,
     }))
 
     setImagenes((prev) => [...prev, ...placeholders])
@@ -322,7 +301,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
     setSubmitError(null)
     let hadError = false
     try {
-      await runWithConcurrency(placeholders, MAX_CONCURRENT_UPLOADS, async (item) => {
+      await procesarFotos(placeholders, async (item) => {
         try {
           await uploadImagen(item)
         } catch {
@@ -731,7 +710,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
                   </svg>
-                  <span className="text-[13px] font-medium">Subiendo imágenes…</span>
+                  <span className="text-[13px] font-medium">Optimizando y subiendo imágenes…</span>
                 </>
               ) : (
                 <>
@@ -771,7 +750,7 @@ export default function CargarUsadoForm({ vehiculo, onCancel, onSuccess }: Props
 
                     {img.error && (
                       <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-1.5">
-                        <span className="text-[10px] text-white font-semibold">Error al subir</span>
+                        <span className="text-[10px] text-white font-semibold">{img.error}</span>
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); retryImagen(img.id) }}
