@@ -369,7 +369,7 @@ export default function VehicleDetailUsado({ vehicle }: Props) {
                         <p className="text-[10px] text-slate-400 uppercase tracking-wide mb-0.5">Mensual</p>
                         <p className="text-[15px] font-semibold text-slate-800">
                           ${formatPrice(vehicle.patenteMensual)}
-                          <span className="text-[10px] font-normal text-slate-400 ml-1">USD</span>
+                          <span className="text-[10px] font-normal text-slate-400 ml-1">UY</span>
                         </p>
                       </div>
                     )}
@@ -378,7 +378,7 @@ export default function VehicleDetailUsado({ vehicle }: Props) {
                         <p className="text-[10px] text-slate-400 uppercase tracking-wide mb-0.5">Anual</p>
                         <p className="text-[15px] font-semibold text-slate-800">
                           ${formatPrice(vehicle.patenteAnual)}
-                          <span className="text-[10px] font-normal text-slate-400 ml-1">USD</span>
+                          <span className="text-[10px] font-normal text-slate-400 ml-1">UY</span>
                         </p>
                       </div>
                     )}
